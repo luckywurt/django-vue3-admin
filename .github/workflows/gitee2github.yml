@@ -1,0 +1,91 @@
+name: Sync Gitee to GitHub
+
+on:
+  workflow_dispatch:
+  schedule:
+    # GitHub Actions cron 使用 UTC 时间
+    # 这里是每天 19:00 UTC，即北京时间 / 新加坡时间次日 03:00
+    - cron: "00 19 * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-gitee-to-github
+  cancel-in-progress: false
+
+env:
+  SOURCE_REPO: https://gitee.com/huge-dream/django-vue3-admin.git
+  SOURCE_BRANCH: master
+  TARGET_BRANCH: ${{ github.event.repository.default_branch }}
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout GitHub target repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.repository.default_branch }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Configure Git
+        run: |
+          set -euxo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Clone Gitee source repository
+        run: |
+          set -euxo pipefail
+          rm -rf /tmp/gitee-source
+          git clone --depth=1 --branch "$SOURCE_BRANCH" "$SOURCE_REPO" /tmp/gitee-source
+
+      - name: Backup GitHub workflows
+        run: |
+          set -euxo pipefail
+          rm -rf /tmp/github-workflows-backup
+          mkdir -p /tmp/github-workflows-backup
+
+          if [ -d ".github/workflows" ]; then
+            cp -a .github/workflows/. /tmp/github-workflows-backup/
+          fi
+
+      - name: Replace repository files
+        run: |
+          set -euxo pipefail
+
+          # 删除当前 GitHub 仓库内容，但保留 .git
+          find . -mindepth 1 -maxdepth 1 ! -name ".git" -exec rm -rf {} +
+
+          # 同步 Gitee 源码
+          # 注意：排除源仓库的 .github/workflows，避免覆盖当前同步任务
+          rsync -a --delete \
+            --exclude ".git" \
+            --exclude ".github/workflows/" \
+            /tmp/gitee-source/ ./
+
+          # 恢复当前 GitHub 仓库自己的 workflows
+          mkdir -p .github/workflows
+          cp -a /tmp/github-workflows-backup/. .github/workflows/
+
+      - name: Show changes
+        run: |
+          set -euxo pipefail
+          git status --short
+
+      - name: Commit and push changes
+        run: |
+          set -euxo pipefail
+
+          git add -A
+
+          if git diff --cached --quiet; then
+            echo "No changes to sync."
+            exit 0
+          fi
+
+          git commit -m "chore: sync from Gitee"
+          git push origin "HEAD:${TARGET_BRANCH}"
